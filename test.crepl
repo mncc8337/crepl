@@ -1,0 +1,8 @@
+#include <stdio.h>
+
+int main() {
+    puts("hellor from crepl!");
+    return 0;
+}
+
+main();
