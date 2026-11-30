@@ -5,12 +5,14 @@
 #include <ctype.h>
 #include <unistd.h>
 
-#define MAXSTATE 512
-#define MAXSYMBOL 1024
-#define BUFFERSIZE 1024
+#define NOB_STRIP_PREFIX
+#include <nob.h>
 
-TCCState* states[MAXSTATE];
-unsigned state_count = 0;
+typedef struct {
+    TCCState** items;
+    unsigned count;
+    unsigned capacity;
+} TCCStates_t;
 
 typedef struct {
     const char* name;
@@ -18,8 +20,11 @@ typedef struct {
     char* decl;
     int type;
 } symbol_t;
-symbol_t syms[MAXSYMBOL];
-unsigned symcount = 0;
+typedef struct {
+    symbol_t* items;
+    unsigned count;
+    unsigned capacity;
+} symbols_t;
 
 enum LINETYPE {
     VARIABLE,
@@ -29,15 +34,13 @@ enum LINETYPE {
     STRUCT,
 };
 
-char line_buffer[BUFFERSIZE];
-char* program;
-
 void error_func(void* error_opaque, const char* msg) {
     (void)error_opaque;
 
     puts(msg);
 }
 
+// not going to refactor this since i have planned to replace this with a real lexer
 void parse(const char* line, symbol_t* sym) {
     // treats everything as expression by default
     sym->name = NULL;
@@ -185,7 +188,15 @@ char *trim_white_space(char *str) {
     return str;
 }
 
-char* input() {
+const char* input(const char** ptr_to_free) {
+    unsigned max_line_len = 128;
+    char* line_buffer = malloc(max_line_len);
+    if(!line_buffer) {
+        puts("crepl: error: not enough memory to store inputs");
+        return NULL;
+    }
+    *ptr_to_free = line_buffer;
+
     unsigned line_len = 0;
     int bracket_opended = 0;
 
@@ -198,6 +209,15 @@ char* input() {
             if(bracket_opended == 0) {
                 // only stop if all brackets are closed and we just ended a C line
                 // i know it also accept (} or sth like that but it is invalid syntaxs anyway
+                if(line_len >= max_line_len) {
+                    max_line_len += max_line_len - line_len + 1;
+                    line_buffer = realloc(line_buffer, max_line_len);
+                    if(!line_buffer) {
+                        puts("crepl: error: not enough memory to store inputs");
+                        return NULL;
+                    }
+                    *ptr_to_free = line_buffer;
+                }
                 line_buffer[line_len] = 0;
                 break;
             } else {
@@ -209,9 +229,16 @@ char* input() {
             }
         } else {
             // add to the buffer
-            if(line_len < BUFFERSIZE) {
-                line_buffer[line_len++] = chr;
+            if(line_len >= max_line_len) {
+                max_line_len += max_line_len / 2;
+                line_buffer = realloc(line_buffer, max_line_len);
+                if(!line_buffer) {
+                    puts("crepl: error: not enough memory to store inputs");
+                    return NULL;
+                }
+                *ptr_to_free = line_buffer;
             }
+            line_buffer[line_len++] = chr;
 
             if(chr == '(' || chr == '[' || chr == '{') {
                 bracket_opended++;
@@ -224,17 +251,86 @@ char* input() {
     return trim_white_space(line_buffer);
 }
 
+char* build_prefix(symbols_t* syms, unsigned max_size) {
+    char* prefix = malloc(max_size);
+    if(!prefix) {
+        puts("crepl: error: not enough memory to build the program");
+        return NULL;
+    }
+    // mark the first element NULL
+    // so it is a valid 0-len ccstring
+    prefix[0] = 0;
+
+    for(unsigned i = 0; i < syms->count; i++) {
+        // symbols
+        if(syms->items[i].type == VARIABLE || syms->items[i].type == FUNCTION) {
+            strcat(prefix, syms->items[i].decl);
+        }
+        // macros, structs
+        if(syms->items[i].type == MACRO || syms->items[i].type == STRUCT) {
+            strcat(prefix, syms->items[i].decl);
+        }
+    }
+
+    // set the compiler error line number
+    // so that it will not count the prefixes we added
+    strcat(prefix, "\n#line 1 \"crepl: \"\n");
+
+    return prefix;
+}
+
+// return -1 if no builtin called
+//        0 if succeed
+//        1 if requested exite
+int process_builtin(const char* line, symbols_t* syms) {
+    if(strcmp(line, "#exit") == 0) {
+        return 1;
+    } else if(strcmp(line, "#vars") == 0) {
+        for(unsigned i = 0; i < syms->count; i++) {
+            if(syms->items[i].type == VARIABLE) {
+                printf("%s\n", syms->items[i].decl);
+            }
+        }
+        return 0;
+    } else if(strcmp(line, "#funcs") == 0) {
+        for(unsigned i = 0; i < syms->count; i++) {
+            if(syms->items[i].type == FUNCTION) {
+                printf("%s\n", syms->items[i].decl);
+            }
+        }
+        return 0;
+    } else if(strcmp(line, "#structs") == 0) {
+        for(unsigned i = 0; i < syms->count ; i++) {
+            if(syms->items[i].type == STRUCT) {
+                printf("%s\n", syms->items[i].decl);
+            }
+        }
+        return 0;
+    } else if(strcmp(line, "#prefixe") == 0) {
+        char* pref = build_prefix(syms, 4096);
+        if(!pref)  {
+            puts("not enough memory to build the prefix");
+            return 2;
+        }
+        printf("%s", pref);
+        return 0;
+    }
+
+    return -1;
+}
+
 // return 0 if success
 //        1 if exit requested
 //        2 if current repl failed
 //        3 if cannot create new state
-int repl() {
+// TODO: pass return value to main()
+int repl(TCCStates_t* states, symbols_t* syms) {
     if(isatty(STDIN_FILENO)) {
         fputs(">>> ", stdout);
-        fflush(stdout);
     }
 
-    char* line = input();
+    const char* line_ptr;
+    const char* line = input(&line_ptr);
     if(!line) {
         return 1;
     }
@@ -242,35 +338,14 @@ int repl() {
         return 0;
     }
 
-    if(strcmp(line, "#exit") == 0) {
-        return 1;
-    } else if(strcmp(line, "#vars") == 0) {
-        for(unsigned i = 0; i < symcount; i++) {
-            if(syms[i].type == VARIABLE) {
-                printf("%s\n", syms[i].decl);
-            }
-        }
-        return 0;
-    } else if(strcmp(line, "#funcs") == 0) {
-        for(unsigned i = 0; i < symcount; i++) {
-            if(syms[i].type == FUNCTION) {
-                printf("%s\n", syms[i].decl);
-            }
-        }
-        return 0;
-    } else if(strcmp(line, "#structs") == 0) {
-        for(unsigned i = 0; i < symcount; i++) {
-            if(syms[i].type == STRUCT) {
-                printf("%s\n", syms[i].decl);
-            }
-        }
-        return 0;
-    }
+    int builtin = process_builtin(line, syms);
+    if(builtin >= 0) return builtin;
 
-    symbol_t* sym = syms + symcount;
-    parse(line, sym);
+    symbol_t new_sym;
+    parse(line, &new_sym);
 
-    // check if this symbol is already existed
+    // TODO:
+    // check if this symbol is already existed and replace it
 
     // init
     TCCState* state = tcc_new();
@@ -282,53 +357,50 @@ int repl() {
     tcc_set_error_func(state, NULL, error_func);
     tcc_set_output_type(state, TCC_OUTPUT_MEMORY);
 
-    char* program_ptr = program;
+    char* program = build_prefix(syms, 4096);
+    if(!program) {
+        // that func has already yelled the error
+        goto tcc_repl_error;
+    }
 
-    // make the program prefix
-    for(unsigned i = 0; i < symcount; i++) {
-        // symbols
-        if(syms[i].type == VARIABLE || syms[i].type == FUNCTION) {
-            tcc_add_symbol(state, syms[i].name, syms[i].addr);
-            strcpy(program_ptr, syms[i].decl);
-            program_ptr += strlen(syms[i].decl);
-        }
-        // macros, structs
-        if(syms[i].type == MACRO || syms[i].type == STRUCT) {
-            strcpy(program_ptr, syms[i].decl);
-            program_ptr += strlen(syms[i].decl);
+    // append out new code
+    if(new_sym.type == EXPRESSION) {
+        // wrap expression in a function and call it later
+        strcat(program, "int __crepl_expr_wrapper(){");
+        strcat(program, line);
+        strcat(program, ";}");
+    } else {
+        strcat(program, line);
+    }
+
+    free((void*)line_ptr);
+
+    // add saved symbols
+    for(unsigned i = 0; i < syms->count; i++) {
+        if(syms->items[i].type == VARIABLE || syms->items[i].type == FUNCTION) {
+            tcc_add_symbol(state, syms->items[i].name, syms->items[i].addr);
         }
     }
 
-    // wrap expression in a function then call it
-    const char* body = line;
-    char wrapped[BUFFERSIZE];
-    if(sym->type == EXPRESSION) {
-        snprintf(wrapped, sizeof wrapped, "int __crepl_expr_wrapper(){%s}", line);
-        body = wrapped;
-    }
-
-    // set the compiler error line number
-    strcpy(program_ptr, "\n#line 1 \"crepl: \"\n");
-    program_ptr += strlen(program_ptr);
-
-    // now the full program is
-    strcpy(program_ptr, body);
+    // now compile
     if(tcc_compile_string(state, program) == -1) {
+        free(program);
         // our error func already print the error message
         goto tcc_repl_error;
     }
 
-    switch(sym->type) {
+    free(program);
+
+    switch(new_sym.type) {
         case VARIABLE:
         case FUNCTION:
             if(tcc_relocate(state)) {
                 puts("crepl: error: failed to relocate compiled code. idk");
                 goto tcc_repl_error;
             }
-            symcount++;
-            sym->addr = tcc_get_symbol(state, sym->name);
-            // save state
-            states[state_count++] = state;
+            new_sym.addr = tcc_get_symbol(state, new_sym.name);
+            da_append(syms, new_sym);
+            da_append(states, state);
             break;
 
         case EXPRESSION:
@@ -347,7 +419,7 @@ int repl() {
             break;
 
         case STRUCT:
-            symcount++;
+            da_append(syms, new_sym);
             tcc_delete(state);
             break;
 
@@ -356,7 +428,7 @@ int repl() {
             break;
 
         default:
-            if(sym->decl) free(sym->decl);
+            if(new_sym.decl) free(new_sym.decl);
             puts("crepl: warning: not implemented.");
             goto tcc_repl_error;
     }
@@ -369,11 +441,14 @@ tcc_repl_error:
 }
 
 int main() {
-    program = malloc(4096);
+    setbuf(stdout, NULL);
+
+    TCCStates_t states = {0};
+    symbols_t syms = {0};
 
     int ret;
     for(;;) {
-        ret = repl();
+        ret = repl(&states, &syms);
         if(ret == 0 || ret == 2) continue;
         if(ret == 1) {
             ret = 0;
@@ -382,11 +457,9 @@ int main() {
         break;
     }
 
-    for(unsigned i = 0; i < state_count; i++) {
-        tcc_delete(states[i]);
+    for(unsigned i = 0; i < states.count; i++) {
+        tcc_delete(states.items[i]);
     }
-
-    free(program);
 
     return ret;
 }
