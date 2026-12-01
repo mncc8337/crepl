@@ -1,8 +1,57 @@
 #include <stdio.h>
 
-int main() {
-    puts("hellor from crepl!");
-    return 0;
-}
+// defining a type based on struct
+// named struct without typedef isnt support atm
+typedef struct {
+    int x;
+    int y;
+} vec2;
 
-main();
+// declarations are made in global scope
+// a single statement can only declare one symbol
+// so `int a, b = 10;` will not work
+vec2 a = {1, 2};
+vec2 b = {3, 4};
+
+// non-declarating statements are actually wrapped inside a function
+// so the compiler will not throw any errors about running code in global scope
+printf("%d, %d\n", a.x, a.y); // 1, 2
+printf("%d, %d\n", b.x, b.y); // 3, 4
+
+// overriding type
+// previous state will be discarded
+int a = 6;
+printf("%d\n", a); // 6
+
+// you can also overriding a const
+const int a = 10;
+int a = 3;
+printf("%d\n", a); // 3
+
+// functions
+// they work as long as they arent named __crepl_expr_
+// it's the name of the wrapper mentioned above
+void hello() {
+    puts("hellor from crepl!");
+}
+hello(); // hellor from crepl!
+
+// testing some alloc
+#include <stdlib.h>
+const int arr_size = 10;
+char* ptr;
+ptr = (char*)malloc(arr_size);
+memset(ptr, 'a', arr_size - 1);
+ptr[arr_size - 1] = 0;
+// semicolon at the end of the statement can be omitted
+// on non-declarating statement (they are meaningless in an repl)
+puts(ptr)
+free(ptr)
+// do note that `char* ptr = malloc(arr_size);`
+// is illegal because every variable is declare in global scope
+
+// you can also scope variables so that they are not declared in global scope
+{
+    int c = a; // remember a?
+}
+printf("%d\n", c); // should throw an error about c being undeclared
