@@ -65,7 +65,10 @@
 #include <stb_c_lexer.h>
 
 typedef struct {
-    const char* name;
+    union {
+        const char* name; // symbols, structs
+        char has_multiple_semicolon; // expressions
+    };
     const void* addr;
     const char* decl;
     int type;
@@ -281,64 +284,96 @@ String_Builder input() {
     // not reachable
 }
 
-// return 1 if succeed
-//        0 if failed
-//        2 if error
+// return 1 if matched a symbol declaration
+//        0 if not matched a symbol declaration
+//        2 if not supported declaration
 //        3 if parser error (let the compiler inspect)
 int parse_symbols(symbol_t* sym, stb_lexer* lexer, types_t* types) {
-    // NOTE: currently not support function pointer decls
-    // FIXME: support arrays: int a[10]; int b[100][100];
-
-    // if the first token is an CLEX_id
-    // then maybe it is an declaration
-    // get all of then, find the symbol name and type
-    // then construct an extern statement for the prefixes
-
-    // loop and save everything up to the symbol name
-    // (or the type name if is a typedef)
-    // to `prototype`
+    // put everything that my be a part of a declaration prototype
+    // to `prototype3
     String_Builder prototype = {0};
     String_Builder prev_token_str = {0};
-    int prev_token = 0;
-    unsigned id_count = 0; // counts id token outside any brackets
-    int last_token_is_an_id = 0;
+    // count declaration specifiers
+    // they are just id but outside any paren pairs
+    unsigned spec_count = 0;
+    int prev_token_is_an_id = 0;
+
     int has_type_specifier = 0;
     int is_typedef = 0;
-    int unparsed_struct = 0; // struct or union
-    unsigned bracket_opened = 0;
-    while(stb_c_lexer_get_token(lexer)) {
-        // save '*'s inbetween 2 ids
-        if(lexer->token == '*')
-            goto save_to_prototype;
 
-        // maintain struct parsing state
-        if(unparsed_struct && (lexer->token == '{' || lexer->token == '}')) {
+    unsigned unparsed_struct_count = 0; // struct or union
+    unsigned bracket_opened = 0;
+
+    // count the number of top level parentheses of declaration
+    // larger than 1 meaning its a function pointer declaration
+    // ftlparen = first top level parentheses
+    unsigned tlparen_count = 0;
+    unsigned paren_opened = 0;
+    String_Builder ftlparen_first_id = {0};
+    // id token right before the first top-level paren (the function name)
+    String_Builder name_before_paren = {0};
+
+    while(stb_c_lexer_get_token(lexer)) {
+        // save the first id in the first top level paren pair
+        if(lexer->token == CLEX_id && spec_count > 0 && tlparen_count == 1 && ftlparen_first_id.count == 0) {
+            sb_append_cstr(&ftlparen_first_id, lexer->string);
+            sb_append_null(&ftlparen_first_id); // strcmp() below needs a C string
+        }
+
+        // count the number of top level parentheses
+        if(lexer->token == '(' || lexer->token == ')') {
+            if(lexer->token == '(') {
+                if(paren_opened == 0) {
+                    tlparen_count++;
+                    if(tlparen_count == 1 && prev_token_is_an_id && prev_token_str.count > 0)
+                        sb_append_buf(&name_before_paren, prev_token_str.items, prev_token_str.count);
+                }
+                paren_opened++;
+            } else {
+                if(paren_opened == 0) {
+                    // illegal paren closing
+                    sb_free(prototype);
+                    sb_free(prev_token_str);
+                    sb_free(ftlparen_first_id);
+                    sb_free(name_before_paren);
+                    return 3;
+                }
+                paren_opened--;
+            }
+            goto save_to_prototype;
+        }
+
+        // brackets
+        if(unparsed_struct_count && (lexer->token == '{' || lexer->token == '}')) {
             if(lexer->token == '{') {
                 bracket_opened++;
             } else {
                 if(bracket_opened == 0) {
-                    puts("crepl: parser: error: illegal bracket closing.");
+                    // illegal bracket closing
                     sb_free(prototype);
                     sb_free(prev_token_str);
+                    sb_free(ftlparen_first_id);
+                    sb_free(name_before_paren);
                     return 3;
                 }
 
                 bracket_opened--;
 
                 if(bracket_opened == 0)
-                    unparsed_struct--;
+                    unparsed_struct_count--;
             }
-            // save the bracket
-            // this is needed because when the last bracket is closed
-            // bracket_opened == 0 but that bracket isnt saved
             goto save_to_prototype;
         }
 
-        // save everything if we have brackets opened
-        if(bracket_opened)
+        // save everything if we have parentheses opened
+        if(paren_opened || bracket_opened)
             goto save_to_prototype;
 
-        // ignore everything else that arent id tokens
+        // save '*'s inbetween 2 ids
+        if(lexer->token == '*')
+            goto save_to_prototype;
+
+        // stop on everything else
         if(lexer->token != CLEX_id)
             break;
 
@@ -352,12 +387,14 @@ int parse_symbols(symbol_t* sym, stb_lexer* lexer, types_t* types) {
                 printf("crepl: parser: storage-class specifier '%s' is not supported\n", lexer->string);
                 sb_free(prototype);
                 sb_free(prev_token_str);
+                sb_free(ftlparen_first_id);
+                sb_free(name_before_paren);
                 return 2;
             }
         }
 
         if(strcmp(lexer->string, "struct") == 0 || strcmp(lexer->string, "union") == 0) {
-            unparsed_struct++;
+            unparsed_struct_count++;
             has_type_specifier = 1; // struct/union as a type
             goto save_to_prototype;
         }
@@ -373,48 +410,86 @@ int parse_symbols(symbol_t* sym, stb_lexer* lexer, types_t* types) {
 
     save_to_prototype:
         if(lexer->token == CLEX_id) {
-            if(last_token_is_an_id)
+            if(prev_token_is_an_id)
                 sb_append(&prototype, ' ');
             sb_append_cstr(&prototype, lexer->string);
-            if(!bracket_opened)
-                id_count++;
-            last_token_is_an_id = 1;
+            if(!bracket_opened && !paren_opened) {
+                // only counts specs outside any parens
+                // specs inside declaration group will be accounted later
+                spec_count++;
+            }
+            prev_token_is_an_id = 1;
         } else {
             if(lexer->token == '{') {
                 sb_append_cstr(&prototype, " {");
             } else if(lexer->token == '}') {
                 sb_append_cstr(&prototype, "} ");
+            } else if(lexer->token == '(') {
+                sb_append_cstr(&prototype, " (");
             } else if(lexer->token == ';') {
                 sb_append_cstr(&prototype, "; ");
+            } else if(lexer->token == ',') {
+                sb_append_cstr(&prototype, ", ");
             } else if(lexer->token >= 0 && lexer->token < 256) {
                 sb_append(&prototype, (char)lexer->token);
             } else {
                 // just ignore
             }
-            last_token_is_an_id = 0;
+            prev_token_is_an_id = 0;
         }
 
         prev_token_str.count = 0;
         sb_append_cstr(&prev_token_str, lexer->string);
-        prev_token = lexer->token;
     }
 
-    if(id_count < 2 || !has_type_specifier) {
+    if(unparsed_struct_count > 0 || bracket_opened > 0 || paren_opened > 0 || tlparen_count > 2) {
         sb_free(prev_token_str);
         sb_free(prototype);
-        return 0;
-    }
-
-    if(prev_token != CLEX_id) {
-        // the last token of the prototype isnt an id token
-        // likely an declaration without declaring anything
-        // so just pass it as an expression since it does
-        // not change the state
-        puts("crepl: parser: warning: a declaration which declares nothing.");
-        sym->type = EXPRESSION;
-        sb_free(prev_token_str);
-        sb_free(prototype);
+        sb_free(ftlparen_first_id);
+        sb_free(name_before_paren);
         return 3;
+    }
+
+    // accounting for uncounted name specifier inside parens
+    // if ftlparen_first_id.items is NULL then there is no id token inside them
+    if(ftlparen_first_id.items != NULL) {
+        int is_var = 1;
+        int first_id_is_type = 0;
+        for(unsigned i = 0; i < types->count; i++) {
+            if(strcmp(types->items[i], ftlparen_first_id.items) == 0) {
+                first_id_is_type = 1;
+                break;
+            }
+        }
+        if(tlparen_count == 1 && first_id_is_type) {
+            // a function declaration/definition: `int f(int a)`. The first
+            // id inside the parens is a parameter type, and the name is the
+            // id right before the paren -- not the last token we consumed.
+            if(name_before_paren.count) {
+                prev_token_str.count = 0;
+                sb_append_buf(&prev_token_str, name_before_paren.items, name_before_paren.count);
+            }
+            is_var = 0;
+        } else if(tlparen_count == 2) {
+            // must be a function pointer
+            is_var = 1;
+        }
+        if(is_var) {
+            // in that case increase spec_count
+            spec_count++;
+            // and copy the var name (ftlparen_first_id) to prev_token_str
+            // since every code below assums it contains the symbol name
+            prev_token_str.count = 0;
+            sb_append_cstr(&prev_token_str, ftlparen_first_id.items);
+        }
+        sb_free(ftlparen_first_id);
+    }
+
+    if(spec_count < 2 || !has_type_specifier) {
+        sb_free(prev_token_str);
+        sb_free(prototype);
+        sb_free(name_before_paren);
+        return 0;
     }
 
     if(is_typedef) {
@@ -427,76 +502,8 @@ int parse_symbols(symbol_t* sym, stb_lexer* lexer, types_t* types) {
         sym->addr = NULL;
         sym->decl = prototype.items;
         sym->type = TYPEDEF;
+        sb_free(name_before_paren);
         return 1;
-    }
-
-    int is_variable = -1; // either a variable or a function
-    if(lexer->token >= 0 && lexer->token < 256) {
-        if(lexer->token == ';' || lexer->token == '=') {
-            is_variable = 1;
-        }
-        if(lexer->token =='(') {
-            is_variable = 0;
-        }
-    }
-
-    if(is_variable == 0) {
-        // current token is '('
-        // find its matching close one and copy everying in between
-        sb_append(&prototype, '(');
-        unsigned paren_count = 1;
-        // only loop while the current paren is not closed
-        int is_prev_token_id = 0;
-        while(paren_count > 0 && stb_c_lexer_get_token(lexer)) {
-            if(lexer->token < 0 || lexer->token >= 256)
-                goto add_to_func_param;
-            if(lexer->token != '(' && lexer->token != ')')
-                goto add_to_func_param;
-
-            if(lexer->token == '(') {
-                paren_count++;
-            } else if(lexer->token == ')') {
-                if(paren_count == 0) {
-                    puts("crepl: parser: error: illegal closing parenthesis");
-                    sb_free(prev_token_str);
-                    sb_free(prototype);
-                    return 3;
-                }
-                paren_count--;
-            }
-
-        add_to_func_param:
-            if(lexer->token == CLEX_id) {
-                if(is_prev_token_id)
-                    sb_append(&prototype, ' ');
-                sb_append_cstr(&prototype, lexer->string);
-                id_count++;
-                is_prev_token_id = 1;
-            } else {
-                // this also append illegal tokens
-                // the compiler should catch these anyway
-                if(lexer->token == ',') {
-                    sb_append_cstr(&prototype, ", ");
-                } else {
-                    if(lexer->token >= 0 && lexer->token < 256)
-                        sb_append(&prototype, lexer->token);
-                }
-                is_prev_token_id = 0;
-            }
-        }
-        if(paren_count > 0) {
-            puts("crepl: parser: error: statement has unclosed parenthesis");
-            sb_free(prev_token_str);
-            sb_free(prototype);
-            return 3;
-        }
-    } else if(is_variable == 1) {
-        // empty
-    } else {
-        puts("crepl: parser: error: cannot parse this statement");
-        sb_free(prev_token_str);
-        sb_free(prototype);
-        return 3;
     }
 
     sb_append_cstr(&prototype, ";\n");
@@ -513,6 +520,7 @@ int parse_symbols(symbol_t* sym, stb_lexer* lexer, types_t* types) {
     sym->addr = NULL;
     sym->decl = decl.items;
     sym->type = SYMBOL;
+    sb_free(name_before_paren);
 
     return 1;
 }
@@ -634,7 +642,7 @@ int repl(symbols_t* syms, types_t* types) {
         return 1;
 
     String_View sv = sv_trim(sb_to_sv(line));
-    if(sv.count > 0) sv.count--; // remove the null char at the end
+    if(sv.count > 0) sv.count--; // dont count the null char at the end
     if(sv.count == 0) {
         sb_free(line);
         return 0;

@@ -3,7 +3,6 @@
 
 #define BUILD_FOLDER   "build/"
 #define SRC_FOLDER     "src/"
-#define LIB_FOLDER     "lib/"
 #define INC_FOLDER     "include/"
 #define TCC_FOLDER     SRC_FOLDER "tcc/"
 #define TCC_INC_FOLDER "tcc_include/"
