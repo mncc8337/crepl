@@ -1,0 +1,6 @@
+#include <stdio.h>
+int add(int a, int b) { return a + b; }
+int g(void) { return 42; }
+printf("funcs: %d %d\n", add(2, 3), g());
+#symbols
+#exit

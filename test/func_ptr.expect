@@ -1,0 +1,3 @@
+func_ptr: 42
+extern int twice (int x);
+extern int (*fp) (int);

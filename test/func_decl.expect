@@ -1,0 +1,3 @@
+funcs: 5 42
+extern int add (int a, int b);
+extern int g (void);

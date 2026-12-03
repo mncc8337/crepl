@@ -1,0 +1,4 @@
+#include <stdio.h>
+#include <string.h>
+printf("include: %d\n", (int)strlen("abcd"));
+#exit

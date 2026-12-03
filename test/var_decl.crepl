@@ -1,0 +1,7 @@
+#include <stdio.h>
+int x = 5;
+unsigned long y = 7;
+char c = 'A';
+double d = 1.5;
+printf("vars: %d %lu %c %.1f\n", x, y, c, d);
+#exit

@@ -1,0 +1,8 @@
+#include <stdio.h>
+int square(int x) { return x * x; }
+int sum(int a, int b) { return a + b; }
+int fib(int n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); }
+printf("call: %d\n", square(6));
+printf("call: %d\n", sum(square(2), square(3)));
+printf("call: %d\n", fib(10));
+#exit

@@ -1,0 +1,8 @@
+#include <stdio.h>
+typedef struct {
+    int x;
+    int y;
+} vec2;
+vec2 v = {3, 4};
+printf("struct: %d %d\n", v.x, v.y);
+#exit

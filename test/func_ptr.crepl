@@ -1,0 +1,7 @@
+#include <stdio.h>
+int twice(int x) { return x * 2; }
+int (*fp)(int);
+fp = twice;
+printf("func_ptr: %d\n", fp(21));
+#symbols
+#exit

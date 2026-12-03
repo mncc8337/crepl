@@ -1,0 +1,15 @@
+#include <stdio.h>
+const int a = 10;
+float a = 10.5;
+
+int sum(int a, int b) {
+    return a + b;
+}
+float sub(float a, float b) {
+    return a - b;
+}
+const int (*fp)(int, int) = sum;
+const float (*fp)(float, float) = sub;
+
+printf("%.3f %.3f\n", a, fp(10.5, 3.3))
+#exit
