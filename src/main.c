@@ -290,7 +290,7 @@ String_Builder input() {
 //        3 if parser error (let the compiler inspect)
 int parse_symbols(symbol_t* sym, stb_lexer* lexer, types_t* types) {
     // put everything that my be a part of a declaration prototype
-    // to `prototype3
+    // to `prototype`
     String_Builder prototype = {0};
     String_Builder prev_token_str = {0};
     // count declaration specifiers
@@ -303,6 +303,8 @@ int parse_symbols(symbol_t* sym, stb_lexer* lexer, types_t* types) {
 
     unsigned unparsed_struct_count = 0; // struct or union
     unsigned bracket_opened = 0;
+
+    unsigned sqr_bracket_opened = 0;
 
     // count the number of top level parentheses of declaration
     // larger than 1 meaning its a function pointer declaration
@@ -365,11 +367,52 @@ int parse_symbols(symbol_t* sym, stb_lexer* lexer, types_t* types) {
             goto save_to_prototype;
         }
 
-        // save everything if we have parentheses opened
-        if(paren_opened || bracket_opened)
+        // square brackets
+        if(lexer->token == '[' || lexer->token == ']') {
+            if(lexer->token == '[') {
+                sqr_bracket_opened++;
+                if(sqr_bracket_opened > 1) {
+                    // illegal bracket opening
+                    puts("crepl: parser: opening square brackets inside another square bracket in global array declarations is not allowed");
+                    sb_free(prototype);
+                    sb_free(prev_token_str);
+                    sb_free(ftlparen_first_id);
+                    sb_free(name_before_paren);
+                    return 2;
+                    // NOTE:
+                    // we need to handle this ourself because of this edge case:
+                    // `int a[1] = {1}; int b[a[0]];`
+                    // in C, the second statement is a compiler error because
+                    // variable array length in global scope is not allowed
+                    // but in this repl, if we detect that second square bracket opening and then
+                    // return 3 to make the compiler handle it, it would treat that statement
+                    // as an EXPRESSION, hence wrapping it inside a function, making it legal
+                    // and yield no compiler error, and is an unexpected error since b will not
+                    // added as an global symbol
+                    // FIXME:
+                    // this also reveals a bigger flaw in the design, since every syntax
+                    // that is illegal in global scope but legal in function scope
+                    // will also have this bug
+                }
+            } else {
+                if(sqr_bracket_opened == 0) {
+                    // illegal bracket closing
+                    sb_free(prototype);
+                    sb_free(prev_token_str);
+                    sb_free(ftlparen_first_id);
+                    sb_free(name_before_paren);
+                    return 3;
+                }
+                sqr_bracket_opened--;
+            }
+            goto save_to_prototype;
+        }
+
+        // save everything if we have parentheses/brackets opened
+        if(paren_opened || bracket_opened || sqr_bracket_opened)
             goto save_to_prototype;
 
-        // save '*'s inbetween 2 ids
+        // save '*'s inbetween ids
         if(lexer->token == '*')
             goto save_to_prototype;
 
@@ -418,8 +461,9 @@ int parse_symbols(symbol_t* sym, stb_lexer* lexer, types_t* types) {
                 // specs inside declaration group will be accounted later
                 spec_count++;
             }
-            prev_token_is_an_id = 1;
-        } else {
+        } else if(lexer->token == CLEX_intlit) { // inside array declaration
+            sb_appendf(&prototype, "%ld", lexer->int_number);
+        } else if(lexer->token >= 0 && lexer->token < 256) {
             if(lexer->token == '{') {
                 sb_append_cstr(&prototype, " {");
             } else if(lexer->token == '}') {
@@ -430,14 +474,14 @@ int parse_symbols(symbol_t* sym, stb_lexer* lexer, types_t* types) {
                 sb_append_cstr(&prototype, "; ");
             } else if(lexer->token == ',') {
                 sb_append_cstr(&prototype, ", ");
-            } else if(lexer->token >= 0 && lexer->token < 256) {
-                sb_append(&prototype, (char)lexer->token);
             } else {
-                // just ignore
+                sb_append(&prototype, (char)lexer->token);
             }
-            prev_token_is_an_id = 0;
+        } else {
+            // ignore
         }
 
+        prev_token_is_an_id = lexer->token == CLEX_id;
         prev_token_str.count = 0;
         sb_append_cstr(&prev_token_str, lexer->string);
     }
